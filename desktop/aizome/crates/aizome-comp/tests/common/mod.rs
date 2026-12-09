@@ -517,6 +517,8 @@ pub enum Cmd {
     Title(String),
     AppId(String),
     Color(u32),
+    /// Draws at this size from now on, unasked.
+    Size(i32, i32),
     Fullscreen(bool, Option<usize>),
     /// Requests fullscreen and immediately commits the held first frame before
     /// dispatching any reply, exercising the unacked pre-map fullscreen race.
@@ -722,6 +724,10 @@ fn run_client(stream: UnixStream, spec: Spec, rx: Receiver<Cmd>, seen: Arc<Mutex
                 }
                 Cmd::Color(c) => {
                     app.spec.color = c;
+                    app.needs_draw = true;
+                }
+                Cmd::Size(w, h) => {
+                    app.size = (w, h);
                     app.needs_draw = true;
                 }
                 Cmd::Fullscreen(on, output) => {
@@ -1135,7 +1141,7 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for App {
         _xs: &xdg_surface::XdgSurface,
         event: xdg_surface::Event,
         _: &(),
-        _: &Connection,
+        conn: &Connection,
         qh: &QueueHandle<Self>,
     ) {
         if let xdg_surface::Event::Configure { serial } = event {
@@ -1147,6 +1153,11 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for App {
             }
             std::thread::sleep(app.spec.configure_delay);
             app.ack_and_commit(qh, serial, pending, None);
+            // A slow client's frames each show, rather than going together
+            // once every configure waiting is answered.
+            if !app.spec.configure_delay.is_zero() {
+                let _ = conn.flush();
+            }
         }
     }
 }
