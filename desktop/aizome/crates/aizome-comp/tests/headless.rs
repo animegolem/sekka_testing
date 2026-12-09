@@ -651,6 +651,62 @@ fn dragging_the_frame_edge_resizes() {
     assert_eq!(ws[0].geometry.x + ws[0].geometry.w, g.x + 460, "anchored on the right");
 }
 
+/// Presses the left button at a point and drags it by each of `steps` (from
+/// that point) in turn.
+fn drag(c: &Compositor, (x, y): (f64, f64), steps: impl Iterator<Item = (f64, f64)>) {
+    let mut events =
+        vec![Synthetic::PointerMotion { x, y }, Synthetic::PointerButton { button: "left".into(), pressed: true }];
+    events.extend(steps.map(|(dx, dy)| Synthetic::PointerMotion { x: x + dx, y: y + dy }));
+    events.push(Synthetic::PointerButton { button: "left".into(), pressed: false });
+    c.ok(Request::Synthesize { events });
+}
+
+#[test]
+fn a_slow_client_resized_from_the_top_left_keeps_its_bottom_right_put() {
+    let c = Compositor::start(opts(None));
+    let a = c
+        .client(Spec::new("test.slow", 0x2222cc).size(400, 300).configure_delay(std::time::Duration::from_millis(150)));
+    let g = c.wait_window("test.slow").geometry;
+    c.settle();
+    // Eight sizes asked for at once; the client draws them one by one.
+    drag(&c, ((g.x - 3) as f64, (g.y - 2) as f64), (1..=8).map(|i| (-10.0 * i as f64, -5.0 * i as f64)));
+    let mut between = 0;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let img = c.screenshot();
+        // Past the frame and its shadow.
+        assert_px(&img, g.x + g.w + 6, g.y + 150, rgb(DESKTOP), "nothing spills past the right edge");
+        assert_px(&img, g.x + 200, g.y + g.h + 6, rgb(DESKTOP), "nor past the bottom");
+        let now = c.window("test.slow").unwrap().geometry;
+        assert_eq!((now.x + now.w, now.y + now.h), (g.x + g.w, g.y + g.h), "the bottom right stays");
+        if (now.w, now.h) == (480, 340) {
+            break;
+        }
+        if now.w > 400 {
+            between += 1;
+        }
+        assert!(std::time::Instant::now() < deadline, "timed out at {now:?}: {:?}", a.seen());
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    assert!(between > 0, "the frame follows the sizes drawn on the way");
+}
+
+#[test]
+fn a_finished_resize_anchors_nothing_later() {
+    let c = Compositor::start(opts(None));
+    let a = c.client(Spec::new("test.a", 0x2222cc).size(400, 300));
+    let w = c.wait_window("test.a");
+    let g = w.geometry;
+    c.settle();
+    drag(&c, ((g.x - 3) as f64, (g.y + 150) as f64), [(-30.0, 0.0), (-60.0, 0.0)].into_iter());
+    c.wait_windows("wider", |ws| ws[0].geometry.w == 460);
+    c.settle();
+    c.ok(Request::Move { id: Some(w.id), x: 100, y: 120 });
+    a.send(Cmd::Size(500, 300));
+    let ws = c.wait_windows("the client's own size", |ws| ws[0].geometry.w == 500);
+    assert_eq!((ws[0].geometry.x, ws[0].geometry.y), (100, 120), "it stays where it was moved");
+}
+
 #[test]
 fn shift_dragging_a_tab_slides_it_along_the_top() {
     let c = Compositor::start(opts(None));
